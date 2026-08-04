@@ -21,23 +21,53 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const [nativeDimensions, setNativeDimensions] = useState(null);
   const previewCanvasRef = useRef(null);
+  const dimensionsRequestRef = useRef(0);
+
+  const updateNativeDimensions = (source) => {
+    const requestId = ++dimensionsRequestRef.current;
+    if (!source) {
+      setNativeDimensions(null);
+      return;
+    }
+
+    const image = new Image();
+    image.onload = () => {
+      if (requestId !== dimensionsRequestRef.current) {
+        return;
+      }
+      const dimensions = { width: image.naturalWidth, height: image.naturalHeight };
+      setNativeDimensions(dimensions);
+      setWidth(String(dimensions.width));
+      setHeight(String(dimensions.height));
+    };
+    image.src = source;
+  };
 
   const onFileChange = (event) => {
     const selected = event.target.files[0];
     setFile(selected);
     if (selected) {
       const reader = new FileReader();
-      reader.onload = () => setPreviewSrc(reader.result);
+      reader.onload = () => {
+        setPreviewSrc(reader.result);
+        updateNativeDimensions(reader.result);
+      };
       reader.readAsDataURL(selected);
       setImageUrl('');
+    } else {
+      updateNativeDimensions('');
     }
   };
 
   const onImageUrlChange = (event) => {
-    setImageUrl(event.target.value);
+    const value = event.target.value;
+    setImageUrl(value);
     setFile(null);
-    setPreviewSrc(event.target.value);
+    const source = /^https?:\/\//i.test(value) || !value ? value : `https://${value}`;
+    setPreviewSrc(source);
+    updateNativeDimensions(source);
   };
 
   const handleSubmit = async (event) => {
@@ -64,19 +94,29 @@ function App() {
     formData.append('enhance', enhance);
     formData.append('output_format', outputFormat);
 
-    const response = await fetch('/api/convert', {
-      method: 'POST',
-      body: formData
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      setError(data.error || 'Erro ao processar a imagem.');
-    } else {
-      setResult(data);
-      setPreviewSrc(data.originalUrl || previewSrc);
+    try {
+      const response = await fetch('/api/convert', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || 'Erro ao processar a imagem.');
+      } else {
+        setResult(data);
+        setPreviewSrc(data.originalUrl || previewSrc);
+        if (!nativeDimensions && data.originalWidth && data.originalHeight) {
+          const dimensions = { width: data.originalWidth, height: data.originalHeight };
+          setNativeDimensions(dimensions);
+          setWidth(String(dimensions.width));
+          setHeight(String(dimensions.height));
+        }
+      }
+    } catch {
+      setError('Não foi possível conectar à API. Tente novamente.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -198,7 +238,10 @@ function App() {
               </>
             ) : previewSrc ? (
               <div className="live-preview-wrapper">
-                <div className="preview-card-title">Prévia em tempo real</div>
+                <div className="preview-heading">
+                  <div className="preview-card-title">Prévia em tempo real</div>
+                  {nativeDimensions && <div className="native-dimensions">Original: {nativeDimensions.width} x {nativeDimensions.height} px</div>}
+                </div>
                 <canvas ref={previewCanvasRef} className="preview-canvas" />
                 {previewError && <div className="alert preview-alert">{previewError}</div>}
                 <div className="live-preview-meta">
@@ -219,7 +262,7 @@ function App() {
         <form className="form-grid" onSubmit={handleSubmit}>
           <label>
             URL da imagem
-            <input type="url" value={imageUrl} onChange={onImageUrlChange} placeholder="https://example.com/foto.jpg" />
+            <input type="text" inputMode="url" value={imageUrl} onChange={onImageUrlChange} placeholder="Cole um link de imagem, Pinterest ou Google Drive" />
           </label>
 
           <label className="file-upload-button">

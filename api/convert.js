@@ -1,12 +1,12 @@
 import multer from 'multer';
 import sharp from 'sharp';
-import path from 'path';
+import { downloadRemoteImage, RemoteImageError } from '../lib/remote-image.js';
 
 const storage = multer.memoryStorage();
-const upload = multer({ storage });
+const upload = multer({ storage, limits: { fileSize: 25 * 1024 * 1024 } });
 
 const resizeImage = async (inputBuffer, width, height, rotation, resizeMode, mode, format) => {
-  let source = sharp(inputBuffer);
+  let source = sharp(inputBuffer, { failOn: 'none' });
 
   if (rotation && [90, 180, 270].includes(rotation)) {
     source = source.rotate(rotation);
@@ -38,7 +38,7 @@ const resizeImage = async (inputBuffer, width, height, rotation, resizeMode, mod
   } else if (format === 'webp') {
     source = source.webp({ quality: 92 });
   } else {
-    source = source.png({ quality: 100, compressionLevel: 9 });
+    source = source.png({ compressionLevel: 6, adaptiveFiltering: true });
   }
 
   return source.toBuffer();
@@ -59,18 +59,19 @@ export default async function handler(req, res) {
       const { image_url, width, height, rotation, resize_mode, enhance, output_format } = req.body;
       const file = req.file;
       let inputBuffer;
+      let originalUrl;
 
       if (file) {
         inputBuffer = file.buffer;
       } else if (image_url) {
-        const response = await fetch(image_url);
-        if (!response.ok) {
-          return res.status(422).json({ error: 'Não foi possível baixar a imagem.' });
-        }
-        inputBuffer = Buffer.from(await response.arrayBuffer());
+        const remoteImage = await downloadRemoteImage(image_url);
+        inputBuffer = remoteImage.buffer;
+        originalUrl = remoteImage.sourceUrl;
       } else {
         return res.status(400).json({ error: 'Informe um URL ou envie um arquivo.' });
       }
+
+      const originalMetadata = await sharp(inputBuffer, { failOn: 'none' }).metadata();
 
       const requestedWidth = width ? parseInt(width, 10) : null;
       const requestedHeight = height ? parseInt(height, 10) : null;
@@ -84,13 +85,17 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         url: dataUrl,
-        originalUrl: image_url || null,
+        originalUrl: originalUrl || null,
+        originalWidth: originalMetadata.width || null,
+        originalHeight: originalMetadata.height || null,
         enhance: enhance || 'none',
         outputFormat: format
       });
     } catch (error) {
       console.error(error);
-      return res.status(500).json({ error: 'Erro ao processar a imagem.' });
+      return res.status(error instanceof RemoteImageError ? error.status : 500).json({
+        error: error instanceof RemoteImageError ? error.message : 'Erro ao processar a imagem.'
+      });
     }
   });
 }

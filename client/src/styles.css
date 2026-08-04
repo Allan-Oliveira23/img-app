@@ -19,6 +19,8 @@ p { margin: 0; max-width: 680px; color: #cbd5e1; font-size: 1rem; line-height: 1
 .hero-preview img { width: 100%; height: 100%; object-fit: contain; border-radius: 20px; }
 .empty-preview { color: #94a3b8; text-align: center; font-size: 0.95rem; }
 .live-preview-wrapper { width: 100%; display: grid; gap: 14px; }
+.preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.native-dimensions { color: #7dd3fc; font-size: 0.82rem; font-weight: 700; text-align: right; white-space: nowrap; }
 .preview-canvas { width: 100%; max-width: 100%; aspect-ratio: 520 / 320; border-radius: 20px; background: #0f172a; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.12); }
 .live-preview-meta { display: grid; gap: 6px; color: #cbd5e1; font-size: 0.95rem; }
 .preview-alert { margin-top: 12px; }
@@ -56,6 +58,8 @@ label { display: grid; gap: 10px; font-weight: 600; color: #cbd5e1; }
   input, select { padding: 14px 16px; }
   .submit-button { padding: 16px 18px; }
   .preview-canvas { min-height: 220px; }
+  .preview-heading { align-items: flex-start; flex-direction: column; }
+  .native-dimensions { text-align: left; }
 }
 .file-upload-button span {
   pointer-events: none;

@@ -6,6 +6,7 @@ import multer from 'multer';
 import sharp from 'sharp';
 import fs from 'fs';
 import net from 'net';
+import { downloadRemoteImage, RemoteImageError } from './lib/remote-image.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,7 +32,7 @@ const storage = multer.diskStorage({
   }
 });
 
-const upload = multer({ storage });
+const upload = multer({ storage, limits: { fileSize: 25 * 1024 * 1024 } });
 
 const enhanceImage = async (inputPath, outputPath, mode) => {
   let image = sharp(inputPath);
@@ -46,8 +47,8 @@ const enhanceImage = async (inputPath, outputPath, mode) => {
   await image.toFile(outputPath);
 };
 
-const resizeImage = async (inputPath, outputPath, width, height, rotation, resizeMode, mode, format) => {
-  let source = sharp(inputPath);
+const resizeImage = async (input, outputPath, width, height, rotation, resizeMode, mode, format) => {
+  let source = sharp(input, { failOn: 'none' });
 
   if (rotation && [90, 180, 270].includes(rotation)) {
     source = source.rotate(rotation);
@@ -57,19 +58,20 @@ const resizeImage = async (inputPath, outputPath, width, height, rotation, resiz
     const fit = width && height ? resizeMode : 'inside';
 
     if (fit === 'contain') {
-      const containedBuffer = await source.clone().resize(width || null, height || null, {
-        fit: 'contain',
-        withoutEnlargement: false,
-        background: { r: 0, g: 0, b: 0, alpha: 0 },
-        kernel: sharp.kernel.lanczos3
-      }).toBuffer();
-
-      const backgroundBuffer = await source.clone().resize(width || null, height || null, {
-        fit: 'cover',
-        position: 'center',
-        withoutEnlargement: false,
-        kernel: sharp.kernel.lanczos3
-      }).blur(30).modulate({ brightness: 0.75, saturation: 1 }).toBuffer();
+      const [containedBuffer, backgroundBuffer] = await Promise.all([
+        source.clone().resize(width || null, height || null, {
+          fit: 'contain',
+          withoutEnlargement: false,
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+          kernel: sharp.kernel.lanczos3
+        }).toBuffer(),
+        source.clone().resize(width || null, height || null, {
+          fit: 'cover',
+          position: 'center',
+          withoutEnlargement: false,
+          kernel: sharp.kernel.lanczos3
+        }).blur(18).modulate({ brightness: 0.75, saturation: 1 }).toBuffer()
+      ]);
 
       let composer = sharp(backgroundBuffer).composite([{ input: containedBuffer, gravity: 'center' }]);
       if (format === 'jpeg') {
@@ -77,7 +79,7 @@ const resizeImage = async (inputPath, outputPath, width, height, rotation, resiz
       } else if (format === 'webp') {
         composer = composer.webp({ quality: 92 });
       } else {
-        composer = composer.png({ quality: 100, compressionLevel: 9 });
+        composer = composer.png({ compressionLevel: 6, adaptiveFiltering: true });
       }
 
       await composer.toFile(outputPath);
@@ -110,7 +112,7 @@ const resizeImage = async (inputPath, outputPath, width, height, rotation, resiz
   } else if (format === 'webp') {
     source = source.webp({ quality: 92 });
   } else {
-    source = source.png({ quality: 100, compressionLevel: 9 });
+    source = source.png({ compressionLevel: 6, adaptiveFiltering: true });
   }
 
   await source.toFile(outputPath);
@@ -120,22 +122,20 @@ app.post('/api/convert', upload.single('image_file'), async (req, res) => {
   try {
     const { image_url, width, height, rotation, resize_mode, enhance, output_format } = req.body;
     const file = req.file;
-    let sourcePath;
+    let source;
+    let originalUrl;
 
     if (file) {
-      sourcePath = file.path;
+      source = file.path;
     } else if (image_url) {
-      const response = await fetch(image_url);
-      if (!response.ok) {
-        return res.status(422).json({ error: 'Não foi possível baixar a imagem.' });
-      }
-      const buffer = await response.arrayBuffer();
-      const tmpPath = path.join(uploadDir, `${Date.now()}-remote.png`);
-      fs.writeFileSync(tmpPath, Buffer.from(buffer));
-      sourcePath = tmpPath;
+      const remoteImage = await downloadRemoteImage(image_url);
+      source = remoteImage.buffer;
+      originalUrl = remoteImage.sourceUrl;
     } else {
       return res.status(400).json({ error: 'Informe um URL ou envie um arquivo.' });
     }
+
+    const originalMetadata = await sharp(source, { failOn: 'none' }).metadata();
 
     const requestedWidth = width ? parseInt(width, 10) : null;
     const requestedHeight = height ? parseInt(height, 10) : null;
@@ -177,16 +177,25 @@ app.post('/api/convert', upload.single('image_file'), async (req, res) => {
     const extension = format === 'jpeg' ? 'jpg' : format;
     const filename = `${Date.now()}-converted.${extension}`;
     const outputPath = path.join(outputDir, filename);
-    await resizeImage(sourcePath, outputPath, requestedWidth, requestedHeight, requestedRotation, requestedResizeMode, enhance || 'none', format);
+    await resizeImage(source, outputPath, requestedWidth, requestedHeight, requestedRotation, requestedResizeMode, enhance || 'none', format);
 
     const baseUrl = `${req.protocol}://${req.get('host')}`;
     const resultUrl = `${baseUrl}/outputs/${filename}`;
-    const originalUrlResponse = file ? `${baseUrl}/uploads/${path.basename(sourcePath)}` : image_url;
+    const originalUrlResponse = file ? `${baseUrl}/uploads/${path.basename(source)}` : originalUrl;
 
-    res.json({ url: resultUrl, originalUrl: originalUrlResponse, enhance: enhance || 'none', outputFormat: format });
+    res.json({
+      url: resultUrl,
+      originalUrl: originalUrlResponse,
+      originalWidth: originalMetadata.width || null,
+      originalHeight: originalMetadata.height || null,
+      enhance: enhance || 'none',
+      outputFormat: format
+    });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: 'Erro ao processar a imagem.' });
+    res.status(error instanceof RemoteImageError ? error.status : 500).json({
+      error: error instanceof RemoteImageError ? error.message : 'Erro ao processar a imagem.'
+    });
   }
 });
 
